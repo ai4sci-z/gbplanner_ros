@@ -1,0 +1,55 @@
+name: Prepare ROS 2 contribution
+on:
+  push:
+    paths:
+      - .github/workflows/prepare-ros2.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: gbplanner2
+          fetch-depth: 0
+      - name: Prepare independent ROS 2 workspace
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "7301b5350915cf3a4055072ad559842db37b4ca9"
+          curl --fail --location --retry 3 https://github.com/ai4sci-z/gbplanner2-ros2/releases/download/v0.1.0/gbplanner2-ros2-upstream.zip -o /tmp/ros2-workspace.zip
+          echo 'bbb692f666f1f8b41d55f9c6f65a9069cad3d140a69c2172e05fe961cc6f4f89  /tmp/ros2-workspace.zip' | sha256sum --check
+          git checkout -b ros2-humble
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import zipfile, ast, xml.etree.ElementTree as ET, subprocess
+          with zipfile.ZipFile('/tmp/ros2-workspace.zip') as archive:
+              for item in archive.infolist():
+                  p = Path(item.filename)
+                  assert not p.is_absolute() and '..' not in p.parts
+                  assert p.as_posix() == 'README.md' or p.parts[0] == 'ros2'
+                  archive.extract(item, '.')
+                  mode = (item.external_attr >> 16) & 0o777
+                  if mode:
+                      p.chmod(mode)
+          for p in Path('ros2').rglob('*.py'):
+              ast.parse(p.read_text(), filename=str(p))
+          packages = list(Path('ros2/src').glob('*/package.xml'))
+          assert len(packages) == 16
+          for p in packages:
+              ET.parse(p)
+          assert Path('ros2/CATKIN_IGNORE').is_file()
+          PYCODE
+          bash -n ros2/tools/course/build_image.sh
+          bash -n ros2/tools/course/build_workspace.sh
+          bash -n ros2/tools/build_fortress_renderer.sh
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -Iros2/src/gbplanner_local/include ros2/src/gbplanner_local/test/sampling_seed_sequence.cpp -o /tmp/sampling-seed-check
+          /tmp/sampling-seed-check
+          git config user.name 'ai4sci-z'
+          git config user.email '257770113+ai4sci-z@users.noreply.github.com'
+          git add README.md
+          git add -f ros2
+          git diff --cached --check -- README.md ros2/README.md
+          git commit -s -m 'Add independent ROS 2 Humble workspace for GBPlanner 2'
+          git push origin ros2-humble
